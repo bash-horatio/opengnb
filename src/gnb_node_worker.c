@@ -184,7 +184,13 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     }
     if ( GNB_NODE_STATUS_UNREACHABL == node->udp_addr_status ) {
         if ( !(node->type & GNB_NODE_TYPE_IDX) && !(node->type & GNB_NODE_TYPE_FWD) && !(node->type & GNB_NODE_TYPE_RELAY) && !(node->type & GNB_NODE_TYPE_STATIC_ADDR) ) {
-            return;
+            //1.6.9.2: 节点持有 push/缓存地址时允许 ping——重启/换网后凭 node_cache 直达，
+            //不必等待 FULL_DETECT 端口扫描（一个 sweep 可达数分钟）。地址失效时仅每
+            //GNB_NODE_PING_INTERVAL_SEC 一次探测包，对端 pong/ping 到达即恢复 PONG 状态
+            gnb_address_list_t *push_address_list = (gnb_address_list_t *)&node->push_address_block;
+            if ( 0 == push_address_list->num ) {
+                return;
+            }
         }
     }
     node_worker_ctx->node_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PING;
