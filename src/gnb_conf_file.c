@@ -230,11 +230,23 @@ void load_node_cache(gnb_core_t *gnb_core) {
         if ( AF_INET6 == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
             loaded++;
+            //1.6.9.2: 缓存地址同步写入节点当前地址槽（与 handle_pong_frame 收帧后的更新方式一致）。
+            //否则 send_ping_frame 在 udp_sockaddr6 为 any 时直接 return，缓存地址永远发不出首个 ping
+            if ( 0 == memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) ) {
+                node->udp_sockaddr6.sin6_addr = address_st.m_address6;
+                node->udp_sockaddr6.sin6_port = address_st.port;
+                node->socket6_idx = 0;
+            }
             GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache node=%llu addr=[%s]:%d\n", node->uuid64,
                      gnb_in6_addr_str(&address_st.address.addr6,address_string1,0), port);
         } else if ( AF_INET == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
             loaded++;
+            if ( INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr ) {
+                node->udp_sockaddr4.sin_addr = address_st.m_address4;
+                node->udp_sockaddr4.sin_port = address_st.port;
+                node->socket4_idx = 0;
+            }
             GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache node=%llu addr=[%s]:%d\n", node->uuid64,
                      gnb_in4_addr_str(&address_st.address.addr4,address_string1,0), port);
         }
