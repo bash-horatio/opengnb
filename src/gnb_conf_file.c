@@ -35,6 +35,7 @@
 #include "gnb_keys.h"
 #include "gnb_udp.h"
 #include "gnb_binary.h"
+#include "gnb_time.h"
 
 #include "ed25519/ed25519.h"
 #include "ed25519/sha512.h"
@@ -163,6 +164,7 @@ void load_node_cache(gnb_core_t *gnb_core) {
     gnb_address_list_t *dynamic_address_list;
     gnb_address_list_t *resolv_address_list;
     gnb_address_list_t *push_address_list;
+    gnb_address_list_t *detect_address_list;
     int num;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
     int loaded = 0;
@@ -242,6 +244,11 @@ void load_node_cache(gnb_core_t *gnb_core) {
         } else if ( AF_INET == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
             loaded++;
+            //1.6.9.2: 缓存地址同步写入 detect_address4_block 并刷新 push 时间窗——FULL_DETECT worker
+            //是 STD 节点唯一的出站引导机制，但其探测目标与时间窗 stock 仅在收到 index push 时填充
+            detect_address_list = (gnb_address_list_t *)&node->detect_address4_block;
+            gnb_address_list_update(detect_address_list, &address_st);
+            node->last_push_addr_sec = gnb_timestamp_sec();
             if ( INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr ) {
                 memcpy(&node->udp_sockaddr4.sin_addr, &address_st.m_address4, 4);
                 node->udp_sockaddr4.sin_port = address_st.port;
