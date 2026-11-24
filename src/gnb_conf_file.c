@@ -164,8 +164,11 @@ void load_node_cache(gnb_core_t *gnb_core) {
     gnb_address_list_t *resolv_address_list;
     gnb_address_list_t *push_address_list;
     int num;
+    char address_string1[GNB_IP6_PORT_STRING_SIZE];
+    int loaded = 0;
     file = fopen(gnb_core->conf->node_cache_file,"r");
     if (NULL==file) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache file[%s] not found, skip\n", gnb_core->conf->node_cache_file);
         return;
     }
     char line_buffer[1024+1];
@@ -226,11 +229,18 @@ void load_node_cache(gnb_core_t *gnb_core) {
         push_address_list = (gnb_address_list_t *)&node->push_address_block;
         if ( AF_INET6 == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
+            loaded++;
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache node=%llu addr=[%s]:%d\n", node->uuid64,
+                     gnb_in6_addr_str(&address_st.address.addr6,address_string1,0), port);
         } else if ( AF_INET == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
+            loaded++;
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache node=%llu addr=[%s]:%d\n", node->uuid64,
+                     gnb_in4_addr_str(&address_st.address.addr4,address_string1,0), port);
         }
     } while(1);
     fclose(file);
+    GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "load node_cache file[%s] loaded=%d\n", gnb_core->conf->node_cache_file, loaded);
     return;
 }
 
