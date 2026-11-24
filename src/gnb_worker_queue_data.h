@@ -41,8 +41,13 @@ typedef struct _gnb_worker_queue_data_t {
 } gnb_worker_queue_data_t;
 
 //这个块不能太大，在嵌入设备上，这里是占用内存的大头
-#define GNB_NODE_WORKER_QUEUE_BLOCK_SIZE          512
-#define GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE         512
-#define GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE 512
+//1.6.9.1: 512 -> 1024。1.6.9 引入的越界防护检查
+// (sizeof(gnb_worker_queue_data_t) - GNB_PAYLOAD16_HEAD_SIZE + payload_size) > block_size
+// 在 512 块下拒收 payload > 464B 的帧，push_addr 帧实长 500B(496+4) 100% 被拒。
+// 经由这三个队列的帧均为固定小结构: INDEX 类 push=500B/detect=332B/post=444B/request=264B/echo=259B，
+// NODE 类 notify/ping/pong 均 <100B；所需块 = sizeof(52) - 4 + payload，最大 548B < 1024。
+#define GNB_NODE_WORKER_QUEUE_BLOCK_SIZE          1024
+#define GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE         1024
+#define GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE 1024
 
 #endif

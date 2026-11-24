@@ -400,10 +400,18 @@ static void handle_ur1_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
     }
 }
 
+/* 1.6.9.1: 判断帧是否因超过队列块大小而被拒收，用于在调用点区分
+   "块太小拒收" 与 "ringbuffer 满" 这两种 NULL 返回，避免误导性日志 */
+static int worker_queue_frame_oversize(gnb_worker_t *worker, uint16_t payload_size, int out_queue) {
+    int block_size;
+    block_size = out_queue ? worker->ring_buffer_out->block_size : worker->ring_buffer_in->block_size;
+    return (sizeof(gnb_worker_queue_data_t) - GNB_PAYLOAD16_HEAD_SIZE + payload_size) > (size_t)block_size;
+}
+
 static gnb_worker_queue_data_t* make_worker_receive_queue_data(gnb_worker_t *worker, gnb_sockaddress_t *node_addr, uint8_t socket_idx, gnb_payload16_t *payload) {
     uint16_t payload_size;
     payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
-    if ((sizeof(gnb_worker_queue_data_t) - GNB_PAYLOAD16_HEAD_SIZE + payload_size) > worker->ring_buffer_in->block_size) {
+    if (worker_queue_frame_oversize(worker, payload_size, 0)) {
         return NULL;
     }
     gnb_worker_queue_data_t *receive_queue_data = (gnb_worker_queue_data_t *)gnb_ring_buffer_fixed_push(worker->ring_buffer_in);
@@ -420,7 +428,7 @@ static gnb_worker_queue_data_t* make_worker_receive_queue_data(gnb_worker_t *wor
 static gnb_worker_queue_data_t* make_worker_send_queue_data(gnb_worker_t *worker, gnb_payload16_t *payload) {
     uint16_t payload_size;
     payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
-    if ((sizeof(gnb_worker_queue_data_t) - GNB_PAYLOAD16_HEAD_SIZE + payload_size) > worker->ring_buffer_out->block_size) {
+    if (worker_queue_frame_oversize(worker, payload_size, 1)) {
         return NULL;
     }
     gnb_worker_queue_data_t *send_queue_data = (gnb_worker_queue_data_t *)gnb_ring_buffer_fixed_push(worker->ring_buffer_out);
@@ -509,8 +517,11 @@ skip_tun:
                 }
                 receive_queue_data = make_worker_receive_queue_data(gnb_core->index_service_worker, &node_addr_st, socket_idx, inet_payload);
                 if ( NULL == receive_queue_data ) {
-                    //ringbuffer is full
-                    GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_service_worker ringbuffer is full!\n");
+                    if ( worker_queue_frame_oversize(gnb_core->index_service_worker, payload_size, 0) ) {
+                        GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_service_worker receive queue block too small, frame dropped payload_size=%u block_size=%u\n", payload_size, (unsigned int)gnb_core->index_service_worker->ring_buffer_in->block_size);
+                    } else {
+                        GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_service_worker ringbuffer is full!\n");
+                    }
                     goto finish;
                 }
                 gnb_ring_buffer_fixed_push_submit(gnb_core->index_service_worker->ring_buffer_in);
@@ -525,8 +536,11 @@ skip_tun:
                 }
                 receive_queue_data = make_worker_receive_queue_data(gnb_core->index_worker, &node_addr_st, socket_idx, inet_payload);
                 if ( NULL == receive_queue_data ) {
-                    //ringbuffer is full
-                    GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_worker ringbuffer is full!\n");
+                    if ( worker_queue_frame_oversize(gnb_core->index_worker, payload_size, 0) ) {
+                        GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_worker receive queue block too small, frame dropped payload_size=%u block_size=%u\n", payload_size, (unsigned int)gnb_core->index_worker->ring_buffer_in->block_size);
+                    } else {
+                        GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp index_worker ringbuffer is full!\n");
+                    }
                     goto finish;
                 }
                 gnb_ring_buffer_fixed_push_submit(gnb_core->index_worker->ring_buffer_in);
@@ -545,8 +559,11 @@ skip_tun:
         }
         receive_queue_data = make_worker_receive_queue_data(gnb_core->node_worker, &node_addr_st, socket_idx, inet_payload);
         if ( NULL == receive_queue_data ) {
-            //ringbuffer is full
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp node_worker ringbuffer is full!\n");
+            if ( worker_queue_frame_oversize(gnb_core->node_worker, payload_size, 0) ) {
+                GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp node_worker receive queue block too small, frame dropped payload_size=%u block_size=%u\n", payload_size, (unsigned int)gnb_core->node_worker->ring_buffer_in->block_size);
+            } else {
+                GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp node_worker ringbuffer is full!\n");
+            }
             goto finish;
         }
         gnb_ring_buffer_fixed_push_submit(gnb_core->node_worker->ring_buffer_in);
@@ -587,7 +604,11 @@ static ssize_t handle_tun(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core) {
         pf_worker = select_pf_worker(gnb_core);
         send_queue_data = make_worker_send_queue_data(pf_worker, gnb_core->tun_payload);
         if ( NULL == send_queue_data ) {
-            //ringbuffer is full
+            if ( worker_queue_frame_oversize(pf_worker, GNB_PAYLOAD16_FRAME_SIZE(gnb_core->tun_payload), 1) ) {
+                GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_tun pf_worker send queue block too small, frame dropped payload_size=%u block_size=%u\n", GNB_PAYLOAD16_FRAME_SIZE(gnb_core->tun_payload), (unsigned int)pf_worker->ring_buffer_out->block_size);
+            } else {
+                GNB_LOG2(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_tun pf_worker ringbuffer is full!\n");
+            }
             goto finish;
         }
         gnb_ring_buffer_fixed_push_submit(pf_worker->ring_buffer_out);
