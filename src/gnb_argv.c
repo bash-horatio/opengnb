@@ -864,13 +864,19 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
         #ifdef __UNIX_LIKE_OS__
         snprintf(conf->pid_file,        PATH_MAX+NAME_MAX, "/tmp/gnb.%d.pid",         conf->udp4_ports[0]);
         snprintf(conf->map_file,        PATH_MAX+NAME_MAX-4, "/tmp/gnb.%d.map",         conf->udp4_ports[0]);
-        snprintf(conf->node_cache_file, PATH_MAX+NAME_MAX, "/tmp/node_cache.%d.dump", conf->udp4_ports[0]);
+        //1.6.9.2: lite 分支尊重显式传入的 --node-cache-file（原实现无条件覆写，用户传参被静默丢弃）；
+        //默认路径由 /tmp 改为 /var/tmp——/tmp 重启清空致缓存失效，且多用户场景存在权限坑
+        if ( '\0' == conf->node_cache_file[0] ) {
+            snprintf(conf->node_cache_file, PATH_MAX+NAME_MAX, "/var/tmp/node_cache.%d.dump", conf->udp4_ports[0]);
+        }
         #endif
 
         #ifdef _WIN32
         snprintf(conf->map_file,        PATH_MAX+NAME_MAX-4, "%s/gnb.%d.map",         conf->binary_dir, conf->udp4_ports[0]);
         snprintf(conf->pid_file,        PATH_MAX+NAME_MAX, "%s/gnb.%d.pid",         conf->binary_dir, conf->udp4_ports[0]);
-        snprintf(conf->node_cache_file, PATH_MAX+NAME_MAX, "%s/node_cache.%d.dump", conf->binary_dir, conf->udp4_ports[0]);
+        if ( '\0' == conf->node_cache_file[0] ) {
+            snprintf(conf->node_cache_file, PATH_MAX+NAME_MAX, "%s/node_cache.%d.dump", conf->binary_dir, conf->udp4_ports[0]);
+        }
         #endif
     }
     if ( NULL != ctl_block_file ) {

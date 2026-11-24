@@ -34,6 +34,7 @@
 #include "gnb_time.h"
 #include "gnb_keys.h"
 #include "gnb_node.h"
+#include "gnb_conf_file.h"
 #include "gnb_worker.h"
 #include "gnb_ring_buffer_fixed.h"
 #include "gnb_worker_queue_data.h"
@@ -48,6 +49,8 @@
 #define GNB_NODE_PING_INTERVAL_SEC        37
 //对于一个节点必须收到的 ping 或 pong 的时间间隔
 #define GNB_NODE_UPDATE_INTERVAL_SEC      (GNB_NODE_PING_INTERVAL_SEC * 2 + 1)
+//1.6.9.2: 地址表 dump 到 node_cache_file 的周期（对齐索引上报周期 60s 口径）
+#define GNB_NODE_CACHE_DUMP_INTERVAL_SEC  60
 
 #define GNB_UF_NODES_NOTIFY_INTERVAL_SEC  35
 
@@ -57,6 +60,9 @@ typedef struct _node_worker_ctx_t {
     uint64_t now_time_usec;
     uint64_t now_time_sec;
     uint64_t last_sync_ts_sec;
+    //1.6.9.2: PONG 老化间隔，init 时按 conf->full_detect_interval_sec 派生
+    uint64_t node_update_interval_sec;
+    uint64_t last_dump_node_cache_ts_sec;
     pthread_t thread_worker;
 } node_worker_ctx_t;
 
@@ -537,7 +543,7 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
             unifield_forwarding_notify(gnb_core, node);
             node->last_notify_uf_nodes_ts_sec = node_worker_ctx->now_time_sec;
         }
-        if ( (node_worker_ctx->now_time_sec - node->addr4_update_ts_sec) > GNB_NODE_UPDATE_INTERVAL_SEC ) {
+        if ( (node_worker_ctx->now_time_sec - node->addr4_update_ts_sec) > node_worker_ctx->node_update_interval_sec ) {
             //节点状态超时，且不是idx node, 可能目标node已经下线或者更换了ip
             //IPV4 需要向 idx node 发送 PAYLOAD_SUB_TYPE_ADDR_QUERY
             if ( !(node->type & GNB_NODE_TYPE_IDX) ) {
@@ -545,7 +551,7 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
             }
 
         }
-        if ( (node_worker_ctx->now_time_sec - node->addr6_update_ts_sec) > GNB_NODE_UPDATE_INTERVAL_SEC ) {
+        if ( (node_worker_ctx->now_time_sec - node->addr6_update_ts_sec) > node_worker_ctx->node_update_interval_sec ) {
             //节点状态超时，且不是idx node, 可能目标node已经下线或者更换了ip
             if ( !(node->type & GNB_NODE_TYPE_IDX) ) {
                 node->udp_addr_status &= ~(GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV6_PING);
@@ -605,6 +611,11 @@ static void* thread_worker_func( void *data ) {
         gnb_worker_sync_time(&node_worker_ctx->now_time_sec, &node_worker_ctx->now_time_usec);
         update_node_crypto_key(gnb_core, node_worker_ctx->now_time_sec);
         handle_recv_queue(gnb_core);
+        //1.6.9.2: 周期 dump 地址表到 node_cache_file（lite 模式原无写者，gnb_es 无法附着 lite gnb）
+        if ( node_worker_ctx->now_time_sec - node_worker_ctx->last_dump_node_cache_ts_sec >= GNB_NODE_CACHE_DUMP_INTERVAL_SEC ) {
+            gnb_dump_node_cache(gnb_core);
+            node_worker_ctx->last_dump_node_cache_ts_sec = node_worker_ctx->now_time_sec;
+        }
         //每经过一个时间间隔就检查一次各节点的状态
         if ( node_worker_ctx->now_time_sec - node_worker_ctx->last_sync_ts_sec > GNB_NODE_SYNC_INTERVAL_TIME_SEC ) {
             sync_node(gnb_node_worker);
@@ -628,8 +639,20 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_NODE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->node_woker_queue_length);
     memory = gnb_heap_alloc(gnb_core->heap, memory_size);
     gnb_worker->ring_buffer_in = gnb_ring_buffer_fixed_init(memory, GNB_NODE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->node_woker_queue_length);
-    gnb_worker->ring_buffer_out = NULL;    
+    gnb_worker->ring_buffer_out = NULL;
     gnb_worker->ctx = node_worker_ctx;
+    //1.6.9.2: PONG 老化间隔默认 75s（37*2+1）保持不变；用户显式调整 --detect-interval 第二段（全量重探测周期）
+    //时按 full_detect+3 派生（60s→63s 口径），下限 25s 防止低于一个 ping 周期造成正常节点被误老化
+    if ( GNB_FULL_DETECT_INTERVAL_SEC != gnb_core->conf->full_detect_interval_sec ) {
+        node_worker_ctx->node_update_interval_sec = gnb_core->conf->full_detect_interval_sec + 3;
+        if ( node_worker_ctx->node_update_interval_sec < 25 ) {
+            node_worker_ctx->node_update_interval_sec = 25;
+        }
+        GNB_LOG1(gnb_core->log,GNB_LOG_ID_NODE_WORKER,"node_update_interval_sec=%llu (derived from full_detect_interval_sec=%u)\n",
+                 (unsigned long long)node_worker_ctx->node_update_interval_sec, gnb_core->conf->full_detect_interval_sec);
+    } else {
+        node_worker_ctx->node_update_interval_sec = GNB_NODE_UPDATE_INTERVAL_SEC;
+    }
     GNB_LOG1(gnb_core->log,GNB_LOG_ID_NODE_WORKER,"%s init finish\n", gnb_worker->name);
 }
 

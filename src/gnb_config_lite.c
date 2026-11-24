@@ -19,6 +19,7 @@
 
 #include "gnb_config_lite.h"
 #include "gnb_node.h"
+#include "gnb_conf_file.h"
 
 gnb_conf_ext_lite_t gnb_conf_ext_lite;
 char * check_domain_name(char *host_string);
@@ -253,6 +254,10 @@ void gnb_config_lite(gnb_core_t *gnb_core) {
     }
     if ( NULL != gnb_conf_ext_lite.node_address_string ) {
         setup_node_address(gnb_core, gnb_conf_ext_lite.node_address_string);
+    }
+    //1.6.9.2: lite 模式加载 node_cache（与 safe 模式 gnb_config_safe 对齐），重启/换网后凭缓存地址直达
+    if ( '\0' != gnb_core->conf->node_cache_file[0] ) {
+        load_node_cache(gnb_core);
     }
     gnb_core->local_node->udp_sockaddr6.sin6_port = htons(gnb_core->conf->udp6_ports[0]);
     gnb_core->local_node->udp_sockaddr4.sin_port  = htons(gnb_core->conf->udp4_ports[0]);

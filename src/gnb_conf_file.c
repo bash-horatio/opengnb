@@ -34,6 +34,7 @@
 #include "gnb_node.h"
 #include "gnb_keys.h"
 #include "gnb_udp.h"
+#include "gnb_binary.h"
 
 #include "ed25519/ed25519.h"
 #include "ed25519/sha512.h"
@@ -153,7 +154,7 @@ static void address_file_config(gnb_core_t *gnb_core)  {
     return;
 }
 
-static void load_node_cache(gnb_core_t *gnb_core) {
+void load_node_cache(gnb_core_t *gnb_core) {
     int ret;
     FILE *file;
     gnb_node_t *node;
@@ -230,6 +231,72 @@ static void load_node_cache(gnb_core_t *gnb_core) {
         }
     } while(1);
     fclose(file);
+    return;
+}
+
+//1.6.9.2: lite 模式下 gnb_es 无法附着 lite gnb（pid 路径为空，gnb_es 启动即退），
+//地址表 dump 原先无写者。这里把 dump 搬进 gnb 主进程，复用 gnb_es_dump_address_list 的
+//数据来源（ctl_block node_zone）与行格式（s/d/r/p|uuid|host|port|key512），读侧 load_node_cache 可直接消费。
+//写临时文件后 rename 原子替换，任一步失败仅告警，不影响主流程。
+//safe 模式下 gnb_es 仍会周期写同一文件，两者数据同源（node_zone 共享内存），内容收敛，不冲突。
+static void dump_address_list_field(FILE *file, gnb_node_t *node, gnb_address_list_t *address_list, char attrib) {
+    gnb_address_t *gnb_address;
+    char address_string1[GNB_IP6_PORT_STRING_SIZE];
+    int j;
+    for ( j=0; j<address_list->size; j++ ) {
+        gnb_address = &address_list->array[j];
+        if ( 0 == gnb_address->port ) {
+            continue;
+        }
+        if ( AF_INET6 == gnb_address->type ) {
+            fprintf(file, "%c|%llu|%s|%d|%s\n", attrib, node->uuid64,
+                    gnb_in6_addr_str(&gnb_address->address.addr6,address_string1,0),
+                    ntohs(gnb_address->port),
+                    GNB_HEX1_BYTE128(node->key512)
+            );
+        } else if ( AF_INET == gnb_address->type ) {
+            fprintf(file, "%c|%llu|%s|%d|%s\n", attrib, node->uuid64,
+                    gnb_in4_addr_str(&gnb_address->address.addr4,address_string1,0),
+                    ntohs(gnb_address->port),
+                    GNB_HEX1_BYTE128(node->key512)
+            );
+        }
+    }
+}
+
+void gnb_dump_node_cache(gnb_core_t *gnb_core) {
+    FILE *file;
+    gnb_node_t *node;
+    gnb_conf_t *conf = gnb_core->conf;
+    char tmp_file[PATH_MAX+NAME_MAX+8];
+    gnb_uint64_t node_num;
+    gnb_uint64_t i;
+
+    if ( '\0' == conf->node_cache_file[0] ) {
+        return;
+    }
+    node_num = gnb_core->ctl_block->node_zone->node_num;
+    if ( 0 == node_num ) {
+        return;
+    }
+    snprintf(tmp_file, sizeof(tmp_file), "%s.tmp", conf->node_cache_file);
+    file = fopen(tmp_file,"wb");
+    if ( NULL == file ) {
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "dump node_cache open file[%s] err\n", tmp_file);
+        return;
+    }
+    for ( i=0; i<node_num; i++ ) {
+        node = &gnb_core->ctl_block->node_zone->node[i];
+        dump_address_list_field(file, node, (gnb_address_list_t *)&node->static_address_block, 's');
+        dump_address_list_field(file, node, (gnb_address_list_t *)&node->dynamic_address_block, 'd');
+        dump_address_list_field(file, node, (gnb_address_list_t *)&node->resolv_address_block, 'r');
+        dump_address_list_field(file, node, (gnb_address_list_t *)&node->push_address_block, 'p');
+    }
+    fclose(file);
+    if ( 0 != rename(tmp_file, conf->node_cache_file) ) {
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "dump node_cache rename [%s]->[%s] err\n", tmp_file, conf->node_cache_file);
+        return;
+    }
     return;
 }
 
