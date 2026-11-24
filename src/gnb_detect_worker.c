@@ -198,6 +198,10 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&detect_worker_ctx->now_time_sec, &detect_worker_ctx->now_time_usec);
         if ( 0==gnb_core->index_address_ring.address_list->num ) {
+            //1.6.9.2: 无索引时不再整体跳过 FULL_DETECT——node-cache 修活后，无索引节点可凭
+            //缓存地址（load_node_cache 写入 detect_address4_block）出站探测建链；
+            //原实现 detect worker 空转，缓存地址永远无法被探测。无缓存节点 detect_addr4=0 会被逐个跳过
+            detect_loop(gnb_detect_worker);
             GNB_SLEEP_MILLISECOND(1000);
             continue;
         }
