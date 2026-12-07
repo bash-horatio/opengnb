@@ -37,7 +37,7 @@ jobs:
             mingw: 'gcc-mingw-w64-x86-64'
             extra: 'WINDRES=x86_64-w64-mingw32-windres'   # 首跑实证：上游 Makefile 引用 $(WINDRES) 但未定义，Error 127
           - target: darwin-arm64
-            runner: macos-15          # M1 arm64 原生（CLT 预装，Makefile.Darwin 直接可用）
+            runner: macos-26          # M1 arm64 原生（macos-15 池 4/4 实证 started 后零日志 15min cancelled，改 macos-26）
             makefile: Makefile.Darwin
             cc: clang
           # 可选：老 Intel Mac 覆盖（runner: macos-15-intel, target: darwin-x86_64）——默认注释
