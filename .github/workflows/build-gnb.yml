@@ -83,7 +83,8 @@ jobs:
 
       - name: Package (vendor 布局对齐 <os>-<arch>/bin/)
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          # 前缀剥离须兼容分支 ver* 与 tag v*：首跑实证 ${REF#v} 把 ver1.6.9.2-gpn 变成 er1.6.9.2-gpn
+          VER="$(echo "$GITHUB_REF_NAME" | sed -E 's/^ver//; s/^v//')"
           cd out
           zip -r "gnb-${VER}-${{ matrix.target }}.zip" "${{ matrix.target }}"
           sha256sum "gnb-${VER}-${{ matrix.target }}.zip" > "gnb-${VER}-${{ matrix.target }}.zip.sha256"
