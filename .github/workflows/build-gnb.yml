@@ -1,0 +1,118 @@
+name: build-gnb
+
+on:
+  push:
+    branches: [master, 'ver*']
+    tags: ['v*', '1.*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '补传 Release 的 tag（留空则只构建）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read   # release job 内局部提权为 write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+            makefile: Makefile.linux
+            cc: gcc
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            makefile: Makefile.linux
+            cc: gcc
+          - target: windows-x86_64
+            runner: ubuntu-24.04      # 上游设计即 Linux 交叉编译（Makefile.mingw_x86_64 硬编码 /usr/x86_64-w64-mingw32/）
+            makefile: Makefile.mingw_x86_64
+            cc: x86_64-w64-mingw32-gcc
+            mingw: 'gcc-mingw-w64-x86-64'
+          - target: darwin-arm64
+            runner: macos-15          # M1 arm64 原生（CLT 预装，Makefile.Darwin 直接可用）
+            makefile: Makefile.Darwin
+            cc: clang
+          # 可选：老 Intel Mac 覆盖（runner: macos-15-intel, target: darwin-x86_64）——默认注释
+          # - target: darwin-x86_64
+          #   runner: macos-15-intel
+          #   makefile: Makefile.Darwin
+          #   cc: clang
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install cross toolchain (windows target only)
+        if: matrix.mingw
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.mingw }}
+          ${{ matrix.cc }} --version | head -1
+
+      - name: Build (clean first — 多目标 .o 同目录)
+        run: |
+          make -f ${{ matrix.makefile }} clean || true
+          make -f ${{ matrix.makefile }} -j"$(nproc)" CC=${{ matrix.cc }}
+
+      - name: Smoke & binary assertions
+        run: |
+          set -e
+          mkdir -p "out/${{ matrix.target }}/bin"
+          if [ "${{ matrix.target }}" = "windows-x86_64" ]; then
+            # 交叉产物 ubuntu 上无法原生冒烟（R5：依赖 Windows 真机/runner 复验，见 §8 R3）
+            for f in gnb gnb_es gnb_ctl gnb_crypto; do
+              file "$f.exe" | tee /dev/stderr | grep -q 'PE32+.*x86-64'
+              cp "$f.exe" "out/${{ matrix.target }}/bin/"
+            done
+          else
+            for f in gnb gnb_es gnb_ctl gnb_crypto; do
+              cp "$f" "out/${{ matrix.target }}/bin/"
+            done
+            # R2 实证：gnb -h 走 show_useage（无版本行），gnb -v 走 show_description 首行即 "GNB version ..."
+            out/${{ matrix.target }}/bin/gnb -v 2>&1 | head -1 | tee /dev/stderr | grep -q 'GNB version'
+            if [ "${{ matrix.target }}" = "darwin-arm64" ]; then
+              file out/${{ matrix.target }}/bin/gnb | grep -q 'Mach-O.*arm64'
+            fi
+          fi
+
+      - name: Package (vendor 布局对齐 <os>-<arch>/bin/)
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          cd out
+          zip -r "gnb-${VER}-${{ matrix.target }}.zip" "${{ matrix.target }}"
+          sha256sum "gnb-${VER}-${{ matrix.target }}.zip" > "gnb-${VER}-${{ matrix.target }}.zip.sha256"
+          cat "gnb-${VER}-${{ matrix.target }}.zip.sha256"
+
+      - name: Upload artifact (intermediate, 1-day retention)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gnb-${{ matrix.target }}
+          path: out/gnb-*.zip*
+          retention-days: 1
+
+  release:
+    name: release (tag only)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write    # 创建 Release 并上传资产
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" --title "$TAG" --generate-notes --draft=false || true
+          gh release upload "$TAG" dist/gnb-*.zip dist/gnb-*.zip.sha256 --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
